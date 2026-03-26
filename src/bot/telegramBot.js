@@ -42,12 +42,12 @@ if (bot) {
         bot.sendMessage(chatId, `Please upload your Resume (PDF or DOCX format).`);
     });
 
-    // Listen for documents (Resume upload)
+    // Listen for documents (Resume or JD upload)
     bot.on('document', async (msg) => {
         const chatId = msg.chat.id;
         const session = userSessions.get(chatId);
 
-        if (!session || session.state !== 'WAITING_RESUME') {
+        if (!session || (session.state !== 'WAITING_RESUME' && session.state !== 'WAITING_JD')) {
             return bot.sendMessage(chatId, `Please send /analyze to start a new analysis session.`);
         }
 
@@ -58,32 +58,38 @@ if (bot) {
             mimeType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' &&
             mimeType !== 'application/msword'
         ) {
-            return bot.sendMessage(chatId, `Oops! I only accept PDF and DOCX files. Please upload a valid resume.`);
+            return bot.sendMessage(chatId, `Oops! I only accept PDF and DOCX files. Please upload a valid document.`);
         }
 
         try {
-            bot.sendMessage(chatId, `Got it! Downloading your resume...`);
+            bot.sendMessage(chatId, `Got it! Downloading and reading your document...`);
             
-            // Get file URL from Telegram
             const fileLink = await bot.getFileLink(doc.file_id);
-            
-            // Fetch the file buffer
             const response = await fetch(fileLink);
             const arrayBuffer = await response.arrayBuffer();
             const buffer = Buffer.from(arrayBuffer);
 
-            // Update session state
-            session.state = 'WAITING_JD';
-            session.resumeBuffer = buffer;
-            session.mimetype = mimeType;
-            userSessions.set(chatId, session);
+            // Fail fast: Extract text immediately!
+            const extractedText = await parserService.extractText(buffer, mimeType);
+            if (!extractedText || extractedText.trim().length < 20) {
+                throw new Error("Could not extract readable text from this file. It may be an image or corrupted.");
+            }
 
-            bot.sendMessage(chatId, `Resume received! ✅\n\nNow, please paste the **Job Description** text here:`);
+            if (session.state === 'WAITING_RESUME') {
+                session.resumeText = extractedText;
+                session.state = 'WAITING_JD';
+                userSessions.set(chatId, session);
+                bot.sendMessage(chatId, `Resume successfully read! ✅\n\nNow, please paste the **Job Description** text, OR upload a JD Document (PDF/DOCX):`);
+            } else if (session.state === 'WAITING_JD') {
+                session.jdText = extractedText;
+                session.state = 'WAITING_PAGES';
+                userSessions.set(chatId, session);
+                askForPages(chatId);
+            }
 
         } catch (error) {
-            console.error('[Bot Error Document Fetch]', error);
-            userSessions.delete(chatId);
-            bot.sendMessage(chatId, `Sorry, an error occurred while downloading your file. Please try /analyze again.`);
+            console.error('[Bot Error Document Fetch/Parse]', error);
+            bot.sendMessage(chatId, `❌ **Error reading file:** ${error.message}\n\nPlease try uploading a different, text-based PDF or DOCX file.`);
         }
     });
 
@@ -94,14 +100,38 @@ if (bot) {
 
         const session = userSessions.get(chatId);
 
-        if (!session || session.state !== 'WAITING_JD') {
+        if (!session || (session.state !== 'WAITING_JD' && session.state !== 'COMPLETED')) {
             return bot.sendMessage(chatId, `To use the bot, please type /analyze.`);
+        }
+
+        if (session.state === 'COMPLETED') {
+            bot.sendMessage(chatId, `⏳ Thinking...`);
+            try {
+                let answer = await aiService.answerQuestion(session.resumeText, session.jdText, msg.text);
+                
+                // Sanitize AI's response to ensure Telegram doesn't crash on unsupported HTML tags
+                answer = answer
+                    .replace(/<br\s*\/?>/gi, '\n')
+                    .replace(/<\/?(p|div|ul)>/gi, '\n\n')
+                    .replace(/<li>/gi, '• ')
+                    .replace(/<\/li>/gi, '\n')
+                    .replace(/<\/?h[1-6]>/gi, '\n\n')
+                    .replace(/&nbsp;/g, ' ')
+                    .trim();
+
+                // Send nicely formatted HTML
+                await bot.sendMessage(chatId, answer, { parse_mode: 'HTML' });
+                return;
+            } catch (error) {
+                await bot.sendMessage(chatId, `❌ Sorry, I couldn't answer that. (Telegram might have blocked the formatting): ${error.message}`);
+                return;
+            }
         }
 
         const jdText = msg.text.trim();
 
         if (jdText.length < 50) {
-            return bot.sendMessage(chatId, `The job description seems a bit too short to analyze. Please paste the full JD.`);
+            return bot.sendMessage(chatId, `The job description seems a bit too short to analyze. Please paste the full JD or upload it as a file.`);
         }
 
         // Save JD text
@@ -109,7 +139,11 @@ if (bot) {
         session.state = 'WAITING_PAGES';
         userSessions.set(chatId, session);
         
-        // Ask for pages length
+        askForPages(chatId);
+    });
+
+    // Extracted helper
+    function askForPages(chatId) {
         const opts = {
             reply_markup: {
                 inline_keyboard: [
@@ -121,7 +155,7 @@ if (bot) {
             }
         };
         bot.sendMessage(chatId, `Got the JD! How many pages should the generated resume target?`, opts);
-    });
+    }
 
     // Listen for inline keyboard callbacks
     bot.on('callback_query', async (callbackQuery) => {
@@ -193,18 +227,14 @@ if (bot) {
  */
 async function executeAnalysis(chatId, session) {
     try {
-        const resumeText = await parserService.extractText(session.resumeBuffer, session.mimetype);
-        
-        if (!resumeText) throw new Error("Could not extract any text from the provided resume.");
-
         let result;
         const preferences = { pages: session.pages, templateName: session.templateName };
         
         try {
-            result = await aiService.analyzeResume(resumeText, session.jdText, preferences);
+            result = await aiService.analyzeResume(session.resumeText, session.jdText, preferences);
         } catch (aiError) {
-            console.warn('[Bot] AI service failed, falling back.');
-            result = scoringService.fallbackAnalyze(resumeText, session.jdText);
+            console.warn('[Bot] AI service failed, falling back.', aiError);
+            result = scoringService.fallbackAnalyze(session.resumeText, session.jdText);
         }
 
         const responseText = formatBotResponse(result);
@@ -222,8 +252,12 @@ async function executeAnalysis(chatId, session) {
             });
         }
 
-        // Cleanup
-        userSessions.delete(chatId);
+        // Instead of cleanup, keep session for Q&A
+        session.state = 'COMPLETED';
+        userSessions.set(chatId, session);
+
+        bot.sendMessage(chatId, `🗣️ Feel free to ask me any follow-up questions about your resume or this job description! (e.g. "What should I emphasize in my interview?")`);
+        
     } catch (error) {
         console.error('[Bot Error Analysis]', error);
         userSessions.delete(chatId);

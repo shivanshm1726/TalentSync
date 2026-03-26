@@ -76,6 +76,47 @@ User Customization Options:
     }
 };
 
+/**
+ * Answers a user's specific question regarding their resume and JD.
+ */
+const answerQuestion = async (resumeText, jdText, question) => {
+    if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not defined');
+
+    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+
+    const prompt = `You are an expert technical recruiter, career coach, and industry professional.
+A candidate has provided their resume and a target job description.
+They have asked you a specific follow-up question.
+
+Job Description:
+${jdText}
+
+Candidate's Resume:
+${resumeText}
+
+Question from Candidate:
+${question}
+
+Provide a concise, highly strategic, and actionable answer directly addressing their question. Be supportive but objective. 
+
+CRITICAL FORMATTING INSTRUCTION: 
+Format your response using ONLY <b>bold text</b>, <i>italic</i>, and <u>underline</u>. 
+NEVER use <br>, <p>, <ul>, <li>, or any other HTML tags. 
+Use literal newline characters (\n) to break lines. 
+For lists, simply use a standard bullet point character (•).
+DO NOT use ANY Markdown characters whatsoever. Return clean text with only the authorized tags.`;
+
+    try {
+        const result = await model.generateContent(prompt);
+        return result.response.text();
+    } catch (error) {
+        console.error('[AIService Q&A Error]', error.message);
+        throw new Error('AI was unable to answer the question.');
+    }
+};
+
 module.exports = {
-    analyzeResume
+    analyzeResume,
+    answerQuestion
 };
