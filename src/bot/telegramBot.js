@@ -109,15 +109,8 @@ if (bot) {
             try {
                 let answer = await aiService.answerQuestion(session.resumeText, session.jdText, msg.text);
                 
-                // Sanitize AI's response to ensure Telegram doesn't crash on unsupported HTML tags
-                answer = answer
-                    .replace(/<br\s*\/?>/gi, '\n')
-                    .replace(/<\/?(p|div|ul)>/gi, '\n\n')
-                    .replace(/<li>/gi, '• ')
-                    .replace(/<\/li>/gi, '\n')
-                    .replace(/<\/?h[1-6]>/gi, '\n\n')
-                    .replace(/&nbsp;/g, ' ')
-                    .trim();
+                // Sanitize AI's response against bad HTML
+                answer = sanitizeHTML(answer);
 
                 // Send nicely formatted HTML
                 await bot.sendMessage(chatId, answer, { parse_mode: 'HTML' });
@@ -166,6 +159,20 @@ if (bot) {
         const session = userSessions.get(chatId);
         if (!session) {
             return bot.answerCallbackQuery(callbackQuery.id, { text: "Session expired. Please /analyze again.", show_alert: true });
+        }
+
+        // Handle Cover Letter Generation
+        if (data === 'generate_cl' && session.state === 'COMPLETED') {
+            bot.answerCallbackQuery(callbackQuery.id);
+            bot.sendMessage(chatId, `⏳ Drafting your industry-level cover letter...`);
+            try {
+                let coverLetter = await aiService.generateCoverLetter(session.resumeText, session.jdText);
+                coverLetter = sanitizeHTML(coverLetter);
+                await bot.sendMessage(chatId, coverLetter, { parse_mode: 'HTML' });
+            } catch (error) {
+                bot.sendMessage(chatId, `❌ Failed to generate cover letter: ${error.message}`);
+            }
+            return;
         }
 
         // Handle Pages Selection
@@ -256,7 +263,14 @@ async function executeAnalysis(chatId, session) {
         session.state = 'COMPLETED';
         userSessions.set(chatId, session);
 
-        bot.sendMessage(chatId, `🗣️ Feel free to ask me any follow-up questions about your resume or this job description! (e.g. "What should I emphasize in my interview?")`);
+        const opts = {
+            reply_markup: {
+                inline_keyboard: [[
+                    { text: '📄 Generate Matching Cover Letter', callback_data: 'generate_cl' }
+                ]]
+            }
+        };
+        bot.sendMessage(chatId, `🗣️ Feel free to ask me any follow-up questions about your resume or this job description (e.g. "What should I emphasize in my interview?")\n\nOr click below to draft a curated Cover Letter!`, opts);
         
     } catch (error) {
         console.error('[Bot Error Analysis]', error);
@@ -281,9 +295,26 @@ function formatBotResponse(data) {
         data.suggestions.forEach(suggestion => { msg += `• ${suggestion}\n`; });
     } else { msg += `• Your resume looks solid as is.\n`; }
 
-    msg += `\n📝 **Your full ATS-Optimized Resume has been generated below as a document!**\n\n`;
+    if (data.improved_resume_json) {
+        msg += `\n📝 **Your full ATS-Optimized Resume has been generated below as a document!**\n\n`;
+    } else {
+        msg += `\n⚠️ **Note:** The AI API is currently overloaded. We could only provide a basic analysis. Please try again in a few moments for the full PDF generation!\n\n`;
+    }
     msg += `__Type /analyze to scan another resume!__`;
     return msg;
+}
+
+// Global HTML sanitizer helper for AI HTML outputs
+function sanitizeHTML(text) {
+    if (!text) return "";
+    return text
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/?(p|div|ul)>/gi, '\n\n')
+        .replace(/<li>/gi, '• ')
+        .replace(/<\/li>/gi, '\n')
+        .replace(/<\/?h[1-6]>/gi, '\n\n')
+        .replace(/&nbsp;/g, ' ')
+        .trim();
 }
 
 module.exports = bot;

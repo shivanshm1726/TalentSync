@@ -116,7 +116,49 @@ DO NOT use ANY Markdown characters whatsoever. Return clean text with only the a
     }
 };
 
+/**
+ * Generates an industry-level cover letter based on the resume and JD.
+ */
+const generateCoverLetter = async (resumeText, jdText) => {
+    if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not defined');
+
+    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+    const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+
+    const prompt = `You are a world-class executive recruiter and technical copywriter.
+A candidate has provided their resume and a target job description.
+Write a pristine, highly persuasive, and modern industry-standard cover letter for them.
+
+Job Description:
+${jdText}
+
+Candidate's Resume:
+${resumeText}
+
+Instructions:
+1. Write a compelling, narrative-driven cover letter. Avoid dry clichés.
+2. Hook the reader immediately by aligning the candidate's top achievement directly with the company's core need (from the JD).
+3. Connect the dots: Explain HOW their specific past impact translates to success in this new role.
+4. Keep it relatively concise (3-4 paragraphs max).
+5. If contact info or company name isn't clear, use placeholders like [Hiring Manager Name] or [Company Name].
+
+CRITICAL FORMATTING INSTRUCTION: 
+Format your response using ONLY <b>bold text</b>, <i>italic</i>, and <u>underline</u>. 
+NEVER use <br>, <p>, <ul>, <li>, or any other HTML tags. 
+Use literal newline characters (\n) to break paragraphs and lines (e.g. use double newlines \\n\\n for paragraph breaks).
+DO NOT use ANY Markdown characters whatsoever. Return clean text with only the authorized tags.`;
+
+    try {
+        const result = await model.generateContent(prompt);
+        return result.response.text();
+    } catch (error) {
+        console.error('[AIService CL Error]', error.message);
+        throw new Error('AI failed to generate the Cover Letter.');
+    }
+};
+
 module.exports = {
     analyzeResume,
-    answerQuestion
+    answerQuestion,
+    generateCoverLetter
 };
