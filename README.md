@@ -30,7 +30,7 @@ You will need **Node.js (v18+)** installed. You also need two free API keys:
 
 ---
 
-## 🚀 Setup Instructions
+## Setup Instructions
 
 1. **Install Dependencies**
    Navigate to the project folder (`hirelens`) and run:
